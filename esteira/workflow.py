@@ -17,7 +17,7 @@ from google.adk.events import Event, RequestInput
 from google.adk.workflow import START, JoinNode, RetryConfig, Workflow, node
 from google.genai import types
 
-from esteira import diretorio, politica
+from esteira import diretorio, evidencia, politica
 from esteira.armazenamento import Armazenamento
 from esteira.sistemas import FalhaTransitoria, Sistemas
 from esteira.texto import normalizar
@@ -70,9 +70,9 @@ def criar_workflow(interpretador: LlmAgent, banco: Armazenamento) -> Workflow:
         """Confere no diretório o que o agente extraiu e decide o rumo do pedido."""
         pedido_id = ctx.session.id
         banco.auditar(pedido_id, "pedido_extraido", node_input)
-        dito = normalizar(
-            " ".join([ctx.state["texto"], *(t["resposta"] for t in ctx.state.get("conversa", []))])
-        )
+        conversa = ctx.state.get("conversa", [])
+        trechos = [ctx.state["texto"], *(t["resposta"] for t in conversa)]
+        dito = normalizar(" ".join(trechos))
         tipo = node_input.get("tipo")
         nome = (node_input.get("nome") or "").strip()
         # Um nome ou time que ninguém escreveu é invenção do modelo.
@@ -113,13 +113,21 @@ def criar_workflow(interpretador: LlmAgent, banco: Armazenamento) -> Workflow:
                 "cargo": [c["id"] for c in catalogo["cargos"]],
                 "nivel": catalogo["niveis"],
             }
+            nomes_dos_times = [t["nome"] for t in times]
+            sobre_cargo = [t["resposta"] for t in conversa if "Qual é o cargo" in t["pergunta"]]
             for campo, opcoes in validos.items():
                 valor = node_input.get(campo)
-                if valor in opcoes:
+                rotulo = "nível" if campo == "nivel" else campo
+                if valor not in opcoes:
+                    aviso = f"O {rotulo} {valor!r} não existe no diretório. " if valor else ""
+                elif campo == "cargo":
+                    dito_pelo_rh = evidencia.cargo_foi_dito(valor, trechos, sobre_cargo, nome, nomes_dos_times)
+                    aviso = None if dito_pelo_rh else ""
+                else:
+                    aviso = None if evidencia.nivel_foi_dito(valor, trechos, nome, nomes_dos_times) else ""
+                if valor in opcoes and aviso is None:
                     pedido[campo] = valor
                 else:
-                    aviso = f"O {campo} {valor!r} não existe no diretório. " if valor else ""
-                    rotulo = "nível" if campo == "nivel" else campo
                     duvidas.append(f"{aviso}Qual é o {rotulo} de {quem}? Opções: {', '.join(opcoes)}.")
             if not duvidas:
                 email = politica.email_corporativo(nome)

@@ -46,7 +46,7 @@ Há um único agente, o `interpretador` ([`esteira/agente.py`](esteira/agente.py
 |---|---|---|
 | `montar_entrada` | código | Busca times, cargos e níveis no MCP e junta pedido e respostas. É o ponto de volta do laço de perguntas. |
 | `interpretador` | agente | A única etapa não determinística: transforma texto em campos. |
-| `conferir` | código, com rota | Confere cada campo no diretório via MCP. Descarta nome ou time que não aparecem no que o RH escreveu. Roteia para `perguntar`, `admissao` ou `desligamento`. |
+| `conferir` | código, com rota | Confere cada campo no diretório via MCP. Descarta nome, time, cargo ou nível que não aparecem no que o RH escreveu ([`esteira/evidencia.py`](esteira/evidencia.py)). Roteia para `perguntar`, `admissao` ou `desligamento`. |
 | `perguntar_rh` | `RequestInput` | Pausa até o RH responder. Nada foi escrito até aqui. |
 | `planejar_admissao` | código | Aplica a política ([`esteira/politica.py`](esteira/politica.py)), separa os sensíveis e busca o gestor no MCP. |
 | `admitir_email`, `admitir_github`, `admitir_chat`, `admitir_nuvem` | código, em paralelo | Um ramo por sistema, cada um com sua própria retentativa. |
@@ -94,7 +94,7 @@ camadas = (politica["todos"], politica["por_time"][time], politica["por_nivel"][
 
 Os nós de concessão leem apenas o plano que saiu dali (`ctx.state["plano"]["comuns"][tipo]`, em `no_de_concessao`).
 
-**Por que não depende do modelo:** o schema `PedidoExtraido` não tem campo de acesso. Do modelo só saem time e nível, e eles passam por `conferir`, que os valida contra o diretório. O e-mail também é calculado em código (`email_corporativo`).
+**Por que não depende do modelo:** o schema `PedidoExtraido` não tem campo de acesso. Do modelo só saem time e nível, e eles passam por `conferir`, que os valida contra o diretório e exige que o RH os tenha escrito. O e-mail também é calculado em código (`email_corporativo`).
 
 ### 2. Nada sensível sem o gestor
 
@@ -169,10 +169,11 @@ Toda rota de remoção leva o e-mail da pessoa (ou o id de uma atribuição dela
 
 ### Limitações encontradas e como foram contornadas
 
-- **A retentativa do ADK é finita.** Para "insistir até concluir", `INSISTIR` usa 30 tentativas com espera máxima de 5 s, cerca de dois minutos de insistência por sistema. Além disso o pedido termina como `falhou`, com o erro na trilha, em vez de prender a chamada HTTP para sempre.
+- **Até onde o fluxo insiste.** `INSISTIR` permite 30 tentativas por nó, com espera máxima de 5 s, cerca de dois minutos ou mais por sistema. O limite é uma escolha desta solução: se o sistema não voltar, o pedido termina como `falhou`, com o erro na trilha, em vez de prender a chamada HTTP para sempre. Para insistir mais, aumente `max_attempts`.
 - **A saída do agente não chega ao plugin como saída de nó.** A trilha registra o texto do modelo em `after_model_callback` e o pedido estruturado no nó `conferir`.
 - **As escritas não são ferramentas**, então os callbacks de ferramenta do plugin não as veem. Cada chamada HTTP é auditada em `Sistemas._chamar`.
 - **Um nó com `RequestInput` pausa só o próprio ramo.** O portão do gestor é um ramo irmão dos quatro sistemas, e um segundo `JoinNode` reúne tudo antes de concluir.
+- **O modelo preenchia o que faltava com um valor válido.** Diante de "engenheira plena no time de Dados", devolveu `engenheiro-de-software`. Conferir no diretório não basta, então cargo e nível só valem com evidência no texto, e o nome do time não conta como especialidade do cargo. Uma grafia não prevista gera uma pergunta ao RH, nunca um chute.
 - **O modelo se apegava a um valor já recusado.** Com todas as perguntas antigas na entrada, que citam o valor inválido, ele chegou a repetir "Jurídico" depois da resposta "Dados". `montar_entrada` agora envia só a última pergunta e marca a resposta mais recente como a que corrige as demais. A conferência no diretório já impedia qualquer escrita.
 - **Limite do plano gratuito.** No `gemini-3.5-flash-lite` são 15 chamadas por minuto. O cliente do Gemini repete o 429 com espera crescente; sob rajada, um pedido pode demorar cerca de um minuto.
 - **O ADK registra um traceback a cada nó repetido.** Com falhas ligadas nos sistemas, os `Node execution failed` no terminal são tentativas intermediárias; o resultado do pedido está na resposta da API e na trilha.
